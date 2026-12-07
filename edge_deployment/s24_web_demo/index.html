@@ -67,6 +67,7 @@
       <button id="btnRand" disabled>Ngẫu nhiên</button>
       <button id="btnNext" disabled>Sau ▶</button>
       <button id="btnLoop" disabled>▶ Chạy liên tục</button>
+      <button id="btnCam" disabled>🎥 Camera trực tiếp</button>
       <label class="btn" id="lblFile" for="file" aria-disabled="true">📷 Chụp / chọn ảnh</label>
       <input id="file" type="file" accept="image/*" capture="environment">
     </div>
@@ -77,8 +78,9 @@
     </div>
     <div class="row" style="margin-top:4px">
       <label class="sub"><input id="showGt" type="checkbox" checked> Vẽ nhãn thật (GT)</label>
-      <label class="sub"><input id="dedup" type="checkbox"> Lọc box trùng cùng lớp (IoU ≥ 0,6)</label>
+      <label class="sub"><input id="dedup" type="checkbox" checked> Lọc box trùng cùng lớp (IoU ≥ 0,6)</label>
     </div>
+    <video id="cam" playsinline muted style="display:none"></video>
   </section>
 
   <section class="card">
@@ -167,6 +169,7 @@ async function loadModel() {
     if (!state.manifest) state.manifest = await (await fetch('api/manifest.json')).json();
     if (!state.modelBuf) state.modelBuf = await fetchWithProgress('model.onnx');
     setProgress(1);
+    await stopCam(); stopLoop();
     const choice = $('backend').value;
     const order = choice === 'auto' ? (('gpu' in navigator) ? ['webgpu', 'wasm'] : ['wasm']) : [choice];
     let lastErr;
@@ -194,6 +197,8 @@ async function loadModel() {
     if (lastErr) throw lastErr;
     resetStats();
     for (const id of ['btnPrev', 'btnRand', 'btnNext', 'btnLoop']) $(id).disabled = false;
+    $('btnCam').disabled = !navigator.mediaDevices?.getUserMedia;
+    if ($('btnCam').disabled) $('btnCam').title = 'Cần http://localhost hoặc HTTPS để dùng camera';
     $('lblFile').removeAttribute('aria-disabled');
     await runTest(state.idx);
   } catch (e) {
@@ -209,8 +214,23 @@ function loadImage(src) {
 // Letterbox giống Ultralytics (center=True, scaleup=True, pad 114), RGB, /255, NCHW.
 const lbCanvas = document.createElement('canvas'); lbCanvas.width = lbCanvas.height = SIZE;
 const lbCtx = lbCanvas.getContext('2d', { willReadFrequently: true });
+// Kích thước gốc của nguồn ảnh: <img> dùng naturalWidth, <video> (camera) dùng videoWidth.
+function srcSize(s) {
+  if (s instanceof HTMLVideoElement) return { w: s.videoWidth, h: s.videoHeight };
+  if (s instanceof HTMLCanvasElement) return { w: s.width, h: s.height };
+  return { w: s.naturalWidth, h: s.naturalHeight };
+}
+// Chụp frame camera ra canvas: box được vẽ lên ĐÚNG frame đã đưa vào mô hình, không lên frame mới hơn của video.
+const frameCanvas = document.createElement('canvas');
+function snapshot(v) {
+  if (frameCanvas.width !== v.videoWidth || frameCanvas.height !== v.videoHeight) {
+    frameCanvas.width = v.videoWidth; frameCanvas.height = v.videoHeight;
+  }
+  frameCanvas.getContext('2d').drawImage(v, 0, 0);
+  return frameCanvas;
+}
 function preprocess(img) {
-  const w = img.naturalWidth, h = img.naturalHeight;
+  const { w, h } = srcSize(img);
   const r = Math.min(SIZE / h, SIZE / w);
   const nw = Math.round(w * r), nh = Math.round(h * r);
   const dw = (SIZE - nw) / 2, dh = (SIZE - nh) / 2;
@@ -274,10 +294,11 @@ function match(dets, gt) {
   return { tp, fp: dets.length - tp, fn: gt.length - tp };
 }
 
-function draw(img, dets, gt) {
-  const cv = $('view'), maxSide = 1280;
-  const s = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
-  cv.width = Math.round(img.naturalWidth * s); cv.height = Math.round(img.naturalHeight * s);
+function draw(img, dets, gt, hud) {
+  const cv = $('view'), maxSide = 1280, { w, h } = srcSize(img);
+  const s = Math.min(1, maxSide / Math.max(w, h));
+  const cw = Math.round(w * s), ch = Math.round(h * s);
+  if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
   const ctx = cv.getContext('2d');
   ctx.drawImage(img, 0, 0, cv.width, cv.height);
   const lw = Math.max(2, Math.round(Math.max(cv.width, cv.height) / 320));
@@ -299,6 +320,12 @@ function draw(img, dets, gt) {
     ctx.fillStyle = c; ctx.fillRect(x, ly, tw, th);
     ctx.fillStyle = '#0b0d12'; ctx.fillText(label, x + 4, ly + 3);
   }
+  if (hud) { // dòng thông số góc dưới (chế độ camera)
+    const hf = Math.round(fs * 1.5); ctx.font = `700 ${hf}px system-ui, sans-serif`;
+    const th = hf + 10, tw = ctx.measureText(hud).width + 16;
+    ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(8, cv.height - th - 8, tw, th);
+    ctx.fillStyle = '#3ecf8e'; ctx.fillText(hud, 16, cv.height - th - 3);
+  }
 }
 
 function renderDets(dets, gt, res) {
@@ -318,9 +345,10 @@ function updateStats(t) {
 }
 function resetStats() { state.stats = { n: 0, infSum: 0, tp: 0, fp: 0, fn: 0 }; for (const id of ['sAvg', 'sFps', 'sP', 'sR']) $(id).textContent = '–'; $('sN').textContent = '0'; }
 
-async function infer(img, gtName) {
+async function infer(img, gtName, hud) {
   const conf = +$('conf').value;
   const t0 = performance.now();
+  if (img instanceof HTMLVideoElement) img = snapshot(img);
   const meta = preprocess(img);
   const t1 = performance.now();
   const out = await state.session.run({ [state.session.inputNames[0]]: meta.tensor });
@@ -334,7 +362,7 @@ async function infer(img, gtName) {
   state.stats.n++; state.stats.infSum += timing.inf;
   if (gt) { state.stats.tp += res.tp; state.stats.fp += res.fp; state.stats.fn += res.fn; }
   state.last = { img, dets, gt, timing, raw: data, meta };
-  draw(img, dets, gt); renderDets(dets, gt, res); updateStats(timing);
+  draw(img, dets, gt, hud); renderDets(dets, gt, res); updateStats(timing);
   return state.last;
 }
 
@@ -351,36 +379,95 @@ async function runTest(i) {
   finally { state.busy = false; }
 }
 
+function stopLoop() { state.looping = false; $('btnLoop').textContent = '▶ Chạy liên tục'; }
 async function loop() {
-  state.looping = !state.looping;
-  $('btnLoop').textContent = state.looping ? '■ Dừng' : '▶ Chạy liên tục';
+  if (state.looping) return stopLoop();
+  await stopCam();
+  state.looping = true; $('btnLoop').textContent = '■ Dừng';
   while (state.looping) {
     await runTest(state.idx + 1);
     await new Promise((r) => requestAnimationFrame(r));
   }
 }
 
+// ---- Camera trực tiếp: mỗi vòng lấy frame mới nhất của <video>, suy luận, vẽ, lặp lại. ----
+async function startCam() {
+  stopLoop();
+  const v = $('cam');
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } });
+  } catch (e) { setStatus(`Không mở được camera: ${e.message || e.name}`, 'var(--bad)'); return; }
+  v.srcObject = stream; await v.play();
+  // Ảnh camera ngoài sa bàn dễ sinh FP hơn ảnh Test -> tối thiểu 0.6 (đường F1 vẫn phẳng tới ~0.7).
+  if (+$('conf').value < 0.6) { $('conf').value = '0.6'; $('confVal').textContent = '0.60'; }
+  resetStats();
+  $('btnCam').textContent = '■ Tắt camera';
+  $('imgName').textContent = `Camera ${v.videoWidth}×${v.videoHeight} · suy luận trên ${state.backend.toUpperCase()}`;
+  const cam = state.cam = { stream, running: true };
+  cam.done = (async () => {
+    let last = performance.now(), fps = 0;
+    while (cam.running) {
+      const hud = `${state.backend.toUpperCase()} · ${fps.toFixed(1)} FPS · ${state.last?.timing ? state.last.timing.inf.toFixed(0) : '–'} ms`;
+      try { await infer(v, null, hud); } catch (e) {
+        console.error(e);
+        if (state.backend === 'webgpu') { // vd. "[Device] is lost" khi GPU vừa giải mã camera vừa chạy mô hình
+          try { await switchToWasm(); continue; } catch (e2) { e = e2; }
+        }
+        setStatus(`Lỗi: ${e.message || e}`, 'var(--bad)'); break;
+      }
+      const now = performance.now(), inst = 1000 / (now - last); last = now;
+      fps = fps ? fps * 0.8 + inst * 0.2 : inst; // FPS end-to-end (làm mượt)
+      // Nhường luồng chính một nhịp để nút bấm/thanh trượt vẫn phản hồi (quan trọng với WASM chạy đồng bộ).
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    }
+  })();
+}
+// Một số GPU/trình duyệt mất thiết bị WebGPU khi camera đang mở; khi đó chuyển hẳn sang WASM (CPU)
+// để demo vẫn chạy (chậm hơn) thay vì dừng hẳn. Thiết bị WebGPU đã mất không khôi phục được nếu không tải lại trang.
+async function switchToWasm() {
+  setStatus('WebGPU lỗi khi bật camera → đang chuyển sang WASM (CPU)…', 'var(--warn)');
+  try { await state.session?.release(); } catch { /* phiên trên thiết bị đã mất */ }
+  state.session = await ort.InferenceSession.create(state.modelBuf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+  state.backend = 'wasm'; $('backend').value = 'wasm';
+  resetStats();
+  if (state.cam) { const v = $('cam'); $('imgName').textContent = `Camera ${v.videoWidth}×${v.videoHeight} · suy luận trên WASM`; }
+  setStatus('Camera đang chạy bằng WASM (CPU) vì WebGPU không dùng được cùng camera trên thiết bị này. ' +
+            'Tải lại trang để quay về WebGPU cho ảnh Test.', 'var(--warn)');
+}
+async function stopCam() {
+  const cam = state.cam; if (!cam) return;
+  cam.running = false; await cam.done;
+  cam.stream.getTracks().forEach((t) => t.stop());
+  $('cam').srcObject = null; state.cam = null;
+  $('btnCam').textContent = '🎥 Camera trực tiếp';
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopCam(); });
+
+const testNav = (fn) => async () => { stopLoop(); await stopCam(); await runTest(fn()); };
 $('btnLoad').onclick = loadModel;
-$('btnPrev').onclick = () => runTest(state.idx - 1);
-$('btnNext').onclick = () => runTest(state.idx + 1);
-$('btnRand').onclick = () => runTest(Math.floor(Math.random() * state.manifest.images.length));
+$('btnPrev').onclick = testNav(() => state.idx - 1);
+$('btnNext').onclick = testNav(() => state.idx + 1);
+$('btnRand').onclick = testNav(() => Math.floor(Math.random() * state.manifest.images.length));
 $('btnLoop').onclick = loop;
+$('btnCam').onclick = () => (state.cam ? stopCam() : startCam());
 $('btnReset').onclick = () => resetStats();
 $('conf').oninput = () => { $('confVal').textContent = (+$('conf').value).toFixed(2); };
 // Đổi ngưỡng / bật lọc trùng: lọc lại đầu ra thô của ảnh hiện tại, không chạy lại mô hình, không cộng thống kê.
 function refilter() {
-  const L = state.last; if (!L || state.looping) return;
+  const L = state.last; if (!L || state.looping || state.cam) return;
   L.dets = postprocess(L.raw, L.meta, +$('conf').value);
   const res = L.gt ? match(L.dets, L.gt) : { tp: 0, fp: 0, fn: 0 };
   draw(L.img, L.dets, L.gt); renderDets(L.dets, L.gt, res);
 }
 $('conf').onchange = refilter;
 $('dedup').onchange = refilter;
-$('showGt').onchange = () => { if (state.last) draw(state.last.img, state.last.dets, state.last.gt); };
+$('showGt').onchange = () => { if (state.last && !state.cam) draw(state.last.img, state.last.dets, state.last.gt); };
 $('backend').onchange = () => { if (state.session) loadModel(); };
 $('file').onchange = async (ev) => {
   const f = ev.target.files?.[0]; if (!f || !state.session) return;
-  state.looping = false; $('btnLoop').textContent = '▶ Chạy liên tục';
+  stopLoop(); await stopCam();
   try {
     const img = await loadImage(URL.createObjectURL(f));
     $('imgName').textContent = `Ảnh từ máy: ${f.name}`;
@@ -388,7 +475,7 @@ $('file').onchange = async (ev) => {
   } catch (e) { setStatus(`Lỗi: ${e.message || e}`, 'var(--bad)'); }
   ev.target.value = '';
 };
-window.__demoApi = { loadModel, runTest };
+window.__demoApi = { loadModel, runTest, startCam, stopCam, infer };
 showEnv();
 </script>
 </body>

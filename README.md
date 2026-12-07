@@ -340,8 +340,9 @@ python edge_deployment/s24_web_demo/serve.py --adb
 ```
 
 - Duyệt ảnh tập Test, vẽ dự đoán chồng lên nhãn thật, đo thời gian tiền xử lý / suy luận / hậu xử lý; chế độ "Chạy liên tục" cộng dồn Precision/Recall; chụp ảnh bằng camera.
+- **Camera trực tiếp**: nhận diện liên tục trên video camera sau, hiện FPS end-to-end và thời gian suy luận ngay trên khung hình; box được vẽ lên đúng frame đã đưa vào mô hình. Khi bật camera, ngưỡng conf tự nâng lên tối thiểu 0,6 (ảnh ngoài sa bàn dễ sinh nhận diện sai). Nếu WebGPU mất thiết bị khi camera đang mở, trang tự chuyển sang WASM (CPU) để demo không bị dừng.
 - Ngưỡng conf mặc định 0,45 = điểm F1 cao nhất trên tập Test (F1 = 0,96, xem `BoxF1_curve.png`).
-- Tùy chọn "Lọc box trùng" (IoU ≥ 0,6, cùng lớp) mặc định tắt để giữ đúng hành vi NMS-free của mô hình.
+- "Lọc box trùng" (IoU ≥ 0,6, cùng lớp) mặc định bật. Nhánh NMS-free đôi khi cho 2 box trên một vật thể bị cắt ở mép ảnh hoặc mơ hồ: trên tập Test có 40/1287 ảnh như vậy ở conf 0,25, còn 10 ảnh ở 0,45 và 1 ảnh ở 0,6. Bỏ chọn để xem đầu ra thô của mô hình.
 
 ---
 
