@@ -329,6 +329,20 @@ Giai đoạn này chưa thực hiện. Định hướng dựa trên các quyết
 - **Hậu xử lý trên CPU**: sigmoid, decode box theo stride, chọn box điểm cao, khôi phục tọa độ về khung hình gốc (bù tỉ lệ và viền letterbox). Không cần NMS.
 - **Đo kiểm** theo bảng chỉ số của đề bài: mAP trên toàn tập Test qua NPU và ΔmAP so với Baseline (mAP@0.5:0.95 = 80,89%); thời gian tiền xử lý / NPU / hậu xử lý; độ trễ end-to-end; FPS; RAM; tải CPU/NPU; nhiệt độ sau 5 phút chạy liên tục; so sánh dung lượng `.pt` / `.onnx` / `.hef`.
 
+### 5.1 Demo thử nghiệm trên điện thoại (ngoài phạm vi đề bài)
+
+[`edge_deployment/s24_web_demo/`](edge_deployment/s24_web_demo/) chạy `models/yolo26m.onnx` (FP32, chưa lượng tử hóa) **ngay trên điện thoại** bằng onnxruntime-web: WebGPU (GPU) hoặc WASM (CPU). Máy tính chỉ phát trang web, mô hình và ảnh tập Test. Đã thử trên Samsung Galaxy S24 Ultra.
+
+```bash
+# Cắm cáp USB, bật USB debugging; serve.py tự chạy "adb reverse"
+python edge_deployment/s24_web_demo/serve.py --adb
+# Trên điện thoại mở Chrome: http://localhost:8000
+```
+
+- Duyệt ảnh tập Test, vẽ dự đoán chồng lên nhãn thật, đo thời gian tiền xử lý / suy luận / hậu xử lý; chế độ "Chạy liên tục" cộng dồn Precision/Recall; chụp ảnh bằng camera.
+- Ngưỡng conf mặc định 0,45 = điểm F1 cao nhất trên tập Test (F1 = 0,96, xem `BoxF1_curve.png`).
+- Tùy chọn "Lọc box trùng" (IoU ≥ 0,6, cùng lớp) mặc định tắt để giữ đúng hành vi NMS-free của mô hình.
+
 ---
 
 ## 6. Tái lập kết quả
@@ -369,7 +383,7 @@ Trọng số và các file mô hình lớn (`.pt`, `.onnx`, `.hef`, `.npy`) khô
 ├── training/              # Cấu hình huấn luyện, huấn luyện, đánh giá Baseline
 │   └── configs/           #   dataset.yaml, hyp.yaml
 ├── optimization/          # Xuất ONNX, tập hiệu chuẩn PTQ, biên dịch Hailo DFC
-├── edge_deployment/       # Ứng dụng suy luận & đo kiểm trên RPi5 (Giai đoạn 4)
+├── edge_deployment/       # Ứng dụng suy luận & đo kiểm trên RPi5 (Giai đoạn 4); s24_web_demo/: demo trên điện thoại
 ├── models/                # Artifacts mô hình + báo cáo ONNX, manifest hiệu chuẩn
 ├── reports/               # Biểu đồ EDA, xem trước augmentation, kết quả đánh giá
 ├── data/                  # raw/ (dữ liệu gốc), processed/ (sau xử lý) — không đưa lên GitHub

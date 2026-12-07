@@ -20,3 +20,5 @@ runs/
 .DS_Store
 
 *.npy
+# onnxruntime-web cho demo trình duyệt (serve.py tự tải lại khi thiếu)
+edge_deployment/s24_web_demo/vendor/

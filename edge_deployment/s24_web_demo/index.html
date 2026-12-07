@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>YOLO26m · Edge demo</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #181b22; --line: #2a2f3a; --text: #e8eaf0; --muted: #9aa3b2;
+    --accent: #4f9dff; --ok: #3ecf8e; --warn: #f5b041; --bad: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding: 14px 16px 6px; }
+  h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  .sub { color: var(--muted); font-size: 13px; }
+  main { padding: 8px 12px 24px; max-width: 980px; margin: 0 auto; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button, select, label.btn {
+    background: #232835; color: var(--text); border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 14px; font: inherit; min-height: 44px; cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+  input[type=file] { display: none; }
+  input[type=range] { flex: 1; min-width: 120px; accent-color: var(--accent); }
+  .grow { flex: 1; }
+  #progress { height: 6px; background: #232835; border-radius: 3px; overflow: hidden; margin-top: 8px; }
+  #progress > div { height: 100%; width: 0; background: var(--accent); transition: width .15s; }
+  #status { font-size: 13px; color: var(--muted); margin-top: 6px; white-space: pre-wrap; }
+  canvas#view { width: 100%; height: auto; display: block; border-radius: 10px; background: #000; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 8px; }
+  .stat { background: #12151b; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+  .stat b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  #dets { font-size: 13px; color: var(--muted); margin-top: 8px; }
+  #dets .tag { display: inline-block; padding: 2px 8px; border-radius: 999px; margin: 2px 4px 2px 0; color: #0b0d12; font-weight: 600; }
+  .legend { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--muted); word-break: break-all; }
+</style>
+</head>
+<body>
+<header>
+  <h1>YOLO26m · Biển báo &amp; người đi bộ: chạy trên thiết bị</h1>
+  <div class="sub">Suy luận ngay trên điện thoại bằng onnxruntime-web. Máy tính chỉ phát file.</div>
+</header>
+<main>
+  <section class="card">
+    <div class="row">
+      <select id="backend" aria-label="Backend">
+        <option value="auto">Tự chọn (WebGPU → WASM)</option>
+        <option value="webgpu">WebGPU (GPU)</option>
+        <option value="wasm">WASM (CPU)</option>
+      </select>
+      <button id="btnLoad" class="primary">Tải mô hình</button>
+      <span class="grow"></span>
+    </div>
+    <div id="progress"><div></div></div>
+    <div id="status">Chưa tải mô hình.</div>
+  </section>
+
+  <section class="card">
+    <div class="row">
+      <button id="btnPrev" disabled>◀ Trước</button>
+      <button id="btnRand" disabled>Ngẫu nhiên</button>
+      <button id="btnNext" disabled>Sau ▶</button>
+      <button id="btnLoop" disabled>▶ Chạy liên tục</button>
+      <label class="btn" id="lblFile" for="file" aria-disabled="true">📷 Chụp / chọn ảnh</label>
+      <input id="file" type="file" accept="image/*" capture="environment">
+    </div>
+    <div class="row" style="margin-top:8px">
+      <span class="sub">Ngưỡng conf</span>
+      <input id="conf" type="range" min="0.05" max="0.95" step="0.05" value="0.45">
+      <b id="confVal">0.45</b>
+    </div>
+    <div class="row" style="margin-top:4px">
+      <label class="sub"><input id="showGt" type="checkbox" checked> Vẽ nhãn thật (GT)</label>
+      <label class="sub"><input id="dedup" type="checkbox"> Lọc box trùng cùng lớp (IoU ≥ 0,6)</label>
+    </div>
+  </section>
+
+  <section class="card">
+    <canvas id="view" width="640" height="360"></canvas>
+    <div class="legend">Khung liền = dự đoán · khung nét đứt trắng = nhãn thật (GT)</div>
+    <div id="dets"></div>
+    <div class="mono" id="imgName"></div>
+  </section>
+
+  <section class="card">
+    <div class="stats">
+      <div class="stat"><b id="sPre">–</b><span>Tiền xử lý (ms)</span></div>
+      <div class="stat"><b id="sInf">–</b><span>Suy luận (ms)</span></div>
+      <div class="stat"><b id="sPost">–</b><span>Hậu xử lý (ms)</span></div>
+      <div class="stat"><b id="sAvg">–</b><span>Suy luận TB (ms)</span></div>
+      <div class="stat"><b id="sFps">–</b><span>FPS (suy luận TB)</span></div>
+      <div class="stat"><b id="sN">0</b><span>Số ảnh đã chạy</span></div>
+      <div class="stat"><b id="sP">–</b><span>Precision cộng dồn</span></div>
+      <div class="stat"><b id="sR">–</b><span>Recall cộng dồn</span></div>
+    </div>
+    <div class="legend">P/R cộng dồn: IoU ≥ 0,5, đúng lớp, ở ngưỡng conf hiện tại, trên các ảnh Test đã chạy.
+      Mốc trên GPU server (toàn tập Test, conf 0,25): P = 0,961 · R = 0,967.</div>
+    <div class="row" style="margin-top:8px"><button id="btnReset">Đặt lại thống kê</button></div>
+  </section>
+
+  <section class="card"><div class="mono" id="env"></div></section>
+</main>
+
+<script type="module">
+import * as ort from './vendor/ort.webgpu.min.mjs';
+
+const SIZE = 640, PAD = 114;
+const COLORS = ['#ff595e','#ffca3a','#8ac926','#1982c4','#6a4c93','#ff924c','#52e3e1','#c77dff','#f15bb5','#3ecf8e'];
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  session: null, backend: null, modelBuf: null, manifest: null,
+  idx: 0, looping: false, busy: false,
+  stats: { n: 0, infSum: 0, tp: 0, fp: 0, fn: 0 },
+  last: null,          // kết quả gần nhất: {img, dets, gt, timing}
+};
+window.__demo = state; // để kiểm thử tự động
+
+ort.env.wasm.wasmPaths = new URL('./vendor/', location.href).href;
+ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 4) : 1;
+
+function setStatus(msg, color) { const s = $('status'); s.textContent = msg; s.style.color = color || ''; }
+function setProgress(f) { $('progress').firstElementChild.style.width = `${Math.round(f * 100)}%`; }
+
+async function showEnv() {
+  const lines = [
+    `secureContext=${self.isSecureContext} · crossOriginIsolated=${self.crossOriginIsolated} · threads=${ort.env.wasm.numThreads}`,
+    `WebGPU: ${'gpu' in navigator ? 'có' : 'KHÔNG (cần http://localhost hoặc HTTPS)'}`,
+  ];
+  if ('gpu' in navigator) {
+    try {
+      const a = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      if (a) { const i = a.info || {}; lines.push(`GPU: ${[i.vendor, i.architecture, i.device, i.description].filter(Boolean).join(' / ') || '(ẩn)'}`); }
+      else lines.push('GPU: requestAdapter() trả về null');
+    } catch (e) { lines.push(`GPU lỗi: ${e.message}`); }
+  }
+  lines.push(navigator.userAgent);
+  $('env').textContent = lines.join('\n');
+  $('env').style.whiteSpace = 'pre-wrap';
+}
+
+async function fetchWithProgress(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  const total = +res.headers.get('Content-Length') || 0;
+  const reader = res.body.getReader();
+  const buf = total ? new Uint8Array(total) : null; const parts = []; let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (buf) buf.set(value, got); else parts.push(value);
+    got += value.length;
+    if (total) { setProgress(got / total); setStatus(`Đang tải mô hình… ${(got / 2**20).toFixed(1)} / ${(total / 2**20).toFixed(1)} MB`); }
+  }
+  return buf || new Uint8Array(await new Blob(parts).arrayBuffer());
+}
+
+async function loadModel() {
+  $('btnLoad').disabled = true;
+  try {
+    if (!state.manifest) state.manifest = await (await fetch('api/manifest.json')).json();
+    if (!state.modelBuf) state.modelBuf = await fetchWithProgress('model.onnx');
+    setProgress(1);
+    const choice = $('backend').value;
+    const order = choice === 'auto' ? (('gpu' in navigator) ? ['webgpu', 'wasm'] : ['wasm']) : [choice];
+    let lastErr;
+    for (const ep of order) {
+      try {
+        setStatus(`Đang khởi tạo phiên với ${ep.toUpperCase()}…`);
+        const t0 = performance.now();
+        if (state.session) { await state.session.release(); state.session = null; }
+        const opts = { executionProviders: ep === 'webgpu' ? [{ name: 'webgpu', powerPreference: 'high-performance' }] : ['wasm'],
+                       graphOptimizationLevel: 'all' };
+        state.session = await ort.InferenceSession.create(state.modelBuf, opts);
+        const tCreate = performance.now() - t0;
+        // Chạy khởi động: WebGPU biên dịch shader ở lần chạy đầu, không tính vào số đo.
+        setStatus(`Khởi động (warm-up) ${ep.toUpperCase()}…`);
+        const t1 = performance.now();
+        const dummy = new ort.Tensor('float32', new Float32Array(3 * SIZE * SIZE).fill(PAD / 255), [1, 3, SIZE, SIZE]);
+        await state.session.run({ [state.session.inputNames[0]]: dummy });
+        const tWarm = performance.now() - t1;
+        state.backend = ep;
+        setStatus(`Sẵn sàng · ${ep.toUpperCase()} · ${state.manifest.model} (${state.manifest.model_size_MB} MB) · ` +
+                  `tạo phiên ${tCreate.toFixed(0)} ms · warm-up ${tWarm.toFixed(0)} ms · ${state.manifest.images.length} ảnh Test`, 'var(--ok)');
+        lastErr = null; break;
+      } catch (e) { lastErr = e; console.warn(ep, e); }
+    }
+    if (lastErr) throw lastErr;
+    resetStats();
+    for (const id of ['btnPrev', 'btnRand', 'btnNext', 'btnLoop']) $(id).disabled = false;
+    $('lblFile').removeAttribute('aria-disabled');
+    await runTest(state.idx);
+  } catch (e) {
+    console.error(e);
+    setStatus(`Lỗi: ${e.message || e}`, 'var(--bad)');
+  } finally { $('btnLoad').disabled = false; }
+}
+
+function loadImage(src) {
+  return new Promise((ok, fail) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => fail(new Error(`Không đọc được ảnh ${src}`)); im.src = src; });
+}
+
+// Letterbox giống Ultralytics (center=True, scaleup=True, pad 114), RGB, /255, NCHW.
+const lbCanvas = document.createElement('canvas'); lbCanvas.width = lbCanvas.height = SIZE;
+const lbCtx = lbCanvas.getContext('2d', { willReadFrequently: true });
+function preprocess(img) {
+  const w = img.naturalWidth, h = img.naturalHeight;
+  const r = Math.min(SIZE / h, SIZE / w);
+  const nw = Math.round(w * r), nh = Math.round(h * r);
+  const dw = (SIZE - nw) / 2, dh = (SIZE - nh) / 2;
+  const left = Math.round(dw - 0.1), top = Math.round(dh - 0.1);
+  lbCtx.fillStyle = `rgb(${PAD},${PAD},${PAD})`; lbCtx.fillRect(0, 0, SIZE, SIZE);
+  lbCtx.imageSmoothingEnabled = true; lbCtx.imageSmoothingQuality = 'medium';
+  lbCtx.drawImage(img, left, top, nw, nh);
+  const px = lbCtx.getImageData(0, 0, SIZE, SIZE).data;
+  const plane = SIZE * SIZE, out = new Float32Array(3 * plane);
+  for (let i = 0, j = 0; i < plane; i++, j += 4) {
+    out[i] = px[j] / 255; out[i + plane] = px[j + 1] / 255; out[i + 2 * plane] = px[j + 2] / 255;
+  }
+  return { tensor: new ort.Tensor('float32', out, [1, 3, SIZE, SIZE]), r, left, top, w, h };
+}
+
+// Đầu ra end-to-end (NMS-free): [1, 300, 6] = x1, y1, x2, y2, score, class trên ảnh 640 đã letterbox.
+function postprocess(data, meta, conf) {
+  const dets = [];
+  for (let k = 0; k + 5 < data.length; k += 6) {
+    const s = data[k + 4];
+    if (s < conf) continue;
+    const clip = (v, m) => Math.max(0, Math.min(m, v));
+    dets.push({
+      x1: clip((data[k] - meta.left) / meta.r, meta.w), y1: clip((data[k + 1] - meta.top) / meta.r, meta.h),
+      x2: clip((data[k + 2] - meta.left) / meta.r, meta.w), y2: clip((data[k + 3] - meta.top) / meta.r, meta.h),
+      score: s, cls: Math.round(data[k + 5]),
+    });
+  }
+  dets.sort((a, b) => b.score - a.score);
+  if (!$('dedup').checked) return dets;
+  // YOLO26 NMS-free thường chỉ cho 1 box/vật thể, nhưng với vật thể bị cắt ở mép ảnh hoặc
+  // mơ hồ, 2 anchor lân cận có thể cùng vượt ngưỡng. Lọc nhẹ: giữ box điểm cao hơn.
+  const kept = [];
+  for (const d of dets) if (!kept.some((k) => k.cls === d.cls && iou(k, d) >= 0.6)) kept.push(d);
+  return kept;
+}
+
+async function loadGt(name, w, h) {
+  const stem = name.replace(/\.[^.]+$/, '');
+  const res = await fetch(`test/labels/${encodeURIComponent(stem)}.txt`);
+  if (!res.ok) return [];
+  return (await res.text()).trim().split(/\r?\n/).filter(Boolean).map((l) => {
+    const [c, cx, cy, bw, bh] = l.trim().split(/\s+/).map(Number);
+    return { cls: c, x1: (cx - bw / 2) * w, y1: (cy - bh / 2) * h, x2: (cx + bw / 2) * w, y2: (cy + bh / 2) * h };
+  });
+}
+
+function iou(a, b) {
+  const iw = Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1));
+  const ih = Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
+  const inter = iw * ih, u = (a.x2 - a.x1) * (a.y2 - a.y1) + (b.x2 - b.x1) * (b.y2 - b.y1) - inter;
+  return u > 0 ? inter / u : 0;
+}
+function match(dets, gt) {
+  const used = new Set(); let tp = 0;
+  for (const d of dets) {
+    let best = -1, bi = 0.5;
+    gt.forEach((g, gi) => { if (!used.has(gi) && g.cls === d.cls) { const v = iou(d, g); if (v >= bi) { bi = v; best = gi; } } });
+    d.tp = best >= 0; if (d.tp) { used.add(best); tp++; }
+  }
+  return { tp, fp: dets.length - tp, fn: gt.length - tp };
+}
+
+function draw(img, dets, gt) {
+  const cv = $('view'), maxSide = 1280;
+  const s = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+  cv.width = Math.round(img.naturalWidth * s); cv.height = Math.round(img.naturalHeight * s);
+  const ctx = cv.getContext('2d');
+  ctx.drawImage(img, 0, 0, cv.width, cv.height);
+  const lw = Math.max(2, Math.round(Math.max(cv.width, cv.height) / 320));
+  const fs = Math.max(12, Math.round(Math.max(cv.width, cv.height) / 45));
+  ctx.font = `600 ${fs}px system-ui, sans-serif`; ctx.textBaseline = 'top';
+  if ($('showGt').checked && gt) {
+    ctx.setLineDash([lw * 3, lw * 2]); ctx.lineWidth = lw; ctx.strokeStyle = '#ffffff';
+    for (const g of gt) ctx.strokeRect(g.x1 * s, g.y1 * s, (g.x2 - g.x1) * s, (g.y2 - g.y1) * s);
+    ctx.setLineDash([]);
+  }
+  const names = state.manifest?.names || {};
+  for (const d of dets) {
+    const c = COLORS[d.cls % COLORS.length];
+    const x = d.x1 * s, y = d.y1 * s;
+    ctx.lineWidth = lw; ctx.strokeStyle = c; ctx.strokeRect(x, y, (d.x2 - d.x1) * s, (d.y2 - d.y1) * s);
+    const label = `${names[d.cls] ?? d.cls} ${d.score.toFixed(2)}`;
+    const tw = ctx.measureText(label).width + 8, th = fs + 6;
+    const ly = y - th >= 0 ? y - th : y;
+    ctx.fillStyle = c; ctx.fillRect(x, ly, tw, th);
+    ctx.fillStyle = '#0b0d12'; ctx.fillText(label, x + 4, ly + 3);
+  }
+}
+
+function renderDets(dets, gt, res) {
+  const names = state.manifest?.names || {};
+  const tags = dets.map((d) => `<span class="tag" style="background:${COLORS[d.cls % COLORS.length]}">${names[d.cls] ?? d.cls} ${d.score.toFixed(2)}${gt ? (d.tp ? ' ✓' : ' ✗') : ''}</span>`).join('');
+  const head = gt ? `${dets.length} dự đoán · ${gt.length} nhãn thật · TP ${res.tp} · FP ${res.fp} · FN ${res.fn}` : `${dets.length} dự đoán`;
+  $('dets').innerHTML = `${head}<br>${tags || '<i>Không có phát hiện nào trên ngưỡng.</i>'}`;
+}
+
+function updateStats(t) {
+  $('sPre').textContent = t.pre.toFixed(1); $('sInf').textContent = t.inf.toFixed(1); $('sPost').textContent = t.post.toFixed(1);
+  const st = state.stats;
+  $('sN').textContent = st.n;
+  if (st.n) { const avg = st.infSum / st.n; $('sAvg').textContent = avg.toFixed(1); $('sFps').textContent = (1000 / avg).toFixed(1); }
+  $('sP').textContent = st.tp + st.fp ? (st.tp / (st.tp + st.fp)).toFixed(3) : '–';
+  $('sR').textContent = st.tp + st.fn ? (st.tp / (st.tp + st.fn)).toFixed(3) : '–';
+}
+function resetStats() { state.stats = { n: 0, infSum: 0, tp: 0, fp: 0, fn: 0 }; for (const id of ['sAvg', 'sFps', 'sP', 'sR']) $(id).textContent = '–'; $('sN').textContent = '0'; }
+
+async function infer(img, gtName) {
+  const conf = +$('conf').value;
+  const t0 = performance.now();
+  const meta = preprocess(img);
+  const t1 = performance.now();
+  const out = await state.session.run({ [state.session.inputNames[0]]: meta.tensor });
+  const data = out[state.session.outputNames[0]].data;
+  const t2 = performance.now();
+  const dets = postprocess(data, meta, conf);
+  const t3 = performance.now();
+  const timing = { pre: t1 - t0, inf: t2 - t1, post: t3 - t2 };
+  const gt = gtName ? await loadGt(gtName, meta.w, meta.h) : null;
+  const res = gt ? match(dets, gt) : { tp: 0, fp: 0, fn: 0 };
+  state.stats.n++; state.stats.infSum += timing.inf;
+  if (gt) { state.stats.tp += res.tp; state.stats.fp += res.fp; state.stats.fn += res.fn; }
+  state.last = { img, dets, gt, timing, raw: data, meta };
+  draw(img, dets, gt); renderDets(dets, gt, res); updateStats(timing);
+  return state.last;
+}
+
+async function runTest(i) {
+  if (!state.session || state.busy) return;
+  const list = state.manifest.images; state.idx = (i + list.length) % list.length;
+  const name = list[state.idx];
+  state.busy = true;
+  try {
+    const img = await loadImage(`test/images/${encodeURIComponent(name)}`);
+    $('imgName').textContent = `[${state.idx + 1}/${list.length}] ${name}`;
+    await infer(img, name);
+  } catch (e) { console.error(e); setStatus(`Lỗi: ${e.message || e}`, 'var(--bad)'); }
+  finally { state.busy = false; }
+}
+
+async function loop() {
+  state.looping = !state.looping;
+  $('btnLoop').textContent = state.looping ? '■ Dừng' : '▶ Chạy liên tục';
+  while (state.looping) {
+    await runTest(state.idx + 1);
+    await new Promise((r) => requestAnimationFrame(r));
+  }
+}
+
+$('btnLoad').onclick = loadModel;
+$('btnPrev').onclick = () => runTest(state.idx - 1);
+$('btnNext').onclick = () => runTest(state.idx + 1);
+$('btnRand').onclick = () => runTest(Math.floor(Math.random() * state.manifest.images.length));
+$('btnLoop').onclick = loop;
+$('btnReset').onclick = () => resetStats();
+$('conf').oninput = () => { $('confVal').textContent = (+$('conf').value).toFixed(2); };
+// Đổi ngưỡng / bật lọc trùng: lọc lại đầu ra thô của ảnh hiện tại, không chạy lại mô hình, không cộng thống kê.
+function refilter() {
+  const L = state.last; if (!L || state.looping) return;
+  L.dets = postprocess(L.raw, L.meta, +$('conf').value);
+  const res = L.gt ? match(L.dets, L.gt) : { tp: 0, fp: 0, fn: 0 };
+  draw(L.img, L.dets, L.gt); renderDets(L.dets, L.gt, res);
+}
+$('conf').onchange = refilter;
+$('dedup').onchange = refilter;
+$('showGt').onchange = () => { if (state.last) draw(state.last.img, state.last.dets, state.last.gt); };
+$('backend').onchange = () => { if (state.session) loadModel(); };
+$('file').onchange = async (ev) => {
+  const f = ev.target.files?.[0]; if (!f || !state.session) return;
+  state.looping = false; $('btnLoop').textContent = '▶ Chạy liên tục';
+  try {
+    const img = await loadImage(URL.createObjectURL(f));
+    $('imgName').textContent = `Ảnh từ máy: ${f.name}`;
+    await infer(img, null);
+  } catch (e) { setStatus(`Lỗi: ${e.message || e}`, 'var(--bad)'); }
+  ev.target.value = '';
+};
+window.__demoApi = { loadModel, runTest };
+showEnv();
+</script>
+</body>
+</html>
