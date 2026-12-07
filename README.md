@@ -329,21 +329,38 @@ Giai đoạn này chưa thực hiện. Định hướng dựa trên các quyết
 - **Hậu xử lý trên CPU**: sigmoid, decode box theo stride, chọn box điểm cao, khôi phục tọa độ về khung hình gốc (bù tỉ lệ và viền letterbox). Không cần NMS.
 - **Đo kiểm** theo bảng chỉ số của đề bài: mAP trên toàn tập Test qua NPU và ΔmAP so với Baseline (mAP@0.5:0.95 = 80,89%); thời gian tiền xử lý / NPU / hậu xử lý; độ trễ end-to-end; FPS; RAM; tải CPU/NPU; nhiệt độ sau 5 phút chạy liên tục; so sánh dung lượng `.pt` / `.onnx` / `.hef`.
 
-### 5.1 Demo thử nghiệm trên điện thoại (ngoài phạm vi đề bài)
+### 5.1 Demo trên thiết bị biên: điện thoại (ngoài phạm vi đề bài)
 
-[`edge_deployment/s24_web_demo/`](edge_deployment/s24_web_demo/) chạy `models/yolo26m.onnx` (FP32, chưa lượng tử hóa) **ngay trên điện thoại** bằng onnxruntime-web: WebGPU (GPU) hoặc WASM (CPU). Máy tính chỉ phát trang web, mô hình và ảnh tập Test. Đã thử trên Samsung Galaxy S24 Ultra.
+[`edge_deployment/s24_web_demo/`](edge_deployment/s24_web_demo/) chạy `models/yolo26m.onnx` (FP32, chưa lượng tử hóa) **ngay trên điện thoại** bằng onnxruntime-web: WebGPU (GPU) hoặc WASM (CPU). Máy tính chỉ phát trang web, mô hình và ảnh tập Test. Đã thử trên Samsung Galaxy S24 Ultra (Chrome).
 
+**Chuẩn bị:** máy tính có `models/yolo26m.onnx`, `data/processed/Test/`, adb ([Android platform-tools](https://developer.android.com/tools/releases/platform-tools)). Trên điện thoại bật *Developer options → USB debugging*, cắm cáp và chấp nhận hộp thoại cấp quyền.
+
+**Chạy:**
 ```bash
-# Cắm cáp USB, bật USB debugging; serve.py tự chạy "adb reverse"
-python edge_deployment/s24_web_demo/serve.py --adb
-# Trên điện thoại mở Chrome: http://localhost:8000
+python edge_deployment/s24_web_demo/serve.py --adb   # tự chạy "adb reverse tcp:8000 tcp:8000"
 ```
+Trên điện thoại mở Chrome → `http://localhost:8000` → **Tải mô hình** (78 MB, lần đầu có warm-up vài giây). Phải dùng `localhost` (qua adb) thì Chrome mới bật WebGPU và camera. Không có cáp: chạy `--lan`, mở `http://<IP-máy-tính>:8000` và thêm địa chỉ này vào `chrome://flags/#unsafely-treat-insecure-origin-as-secure`.
 
-- Duyệt ảnh tập Test, vẽ dự đoán chồng lên nhãn thật, đo thời gian tiền xử lý / suy luận / hậu xử lý; chế độ "Chạy liên tục" cộng dồn Precision/Recall; chụp ảnh bằng camera.
-- **Camera trực tiếp**: nhận diện liên tục trên video camera sau, hiện FPS end-to-end và thời gian suy luận ngay trên khung hình; box được vẽ lên đúng frame đã đưa vào mô hình. Khi bật camera, ngưỡng conf tự nâng lên tối thiểu 0,6 (ảnh ngoài sa bàn dễ sinh nhận diện sai). Nếu WebGPU mất thiết bị khi camera đang mở, trang tự chuyển sang WASM (CPU) để demo không bị dừng.
-- Ngưỡng conf mặc định 0,45 = điểm F1 cao nhất trên tập Test (F1 = 0,96, xem `BoxF1_curve.png`).
-- "Lọc box trùng" (IoU ≥ 0,6, cùng lớp) mặc định bật. Nhánh NMS-free đôi khi cho 2 box trên một vật thể bị cắt ở mép ảnh hoặc mơ hồ: trên tập Test có 40/1287 ảnh như vậy ở conf 0,25, còn 10 ảnh ở 0,45 và 1 ảnh ở 0,6. Bỏ chọn để xem đầu ra thô của mô hình.
+**Sử dụng:**
 
+| Chức năng | Cách dùng |
+|---|---|
+| Ảnh tập Test | ◀ Trước / Sau ▶ / Ngẫu nhiên; khung nét đứt trắng = nhãn thật, ✓/✗ = đúng/sai |
+| Chạy liên tục | Chạy lần lượt tập Test, cộng dồn Precision/Recall và thời gian suy luận trung bình |
+| Up ảnh / chụp ảnh | 📷 **Chụp / chọn ảnh**: chụp bằng camera hoặc chọn ảnh có sẵn trong máy (không có nhãn thật) |
+| Camera trực tiếp | 🎥: nhận diện liên tục, hiện FPS và ms ngay trên khung hình |
+
+**Ngưỡng tin cậy (conf):**
+
+| Tình huống | Ngưỡng | Lý do |
+|---|---|---|
+| Ảnh tập Test | **0,45** (mặc định) | F1 cao nhất trên Test (0,96, [`BoxF1_curve.png`](reports/baseline_eval/yolo26m_baseline-2/val_map/BoxF1_curve.png)); đường F1 gần như phẳng trong khoảng 0,2–0,7 |
+| Camera, ảnh ngoài sa bàn | **0,6–0,7** (tự nâng lên 0,6 khi bật camera) | Ảnh khác dữ liệu huấn luyện dễ sinh nhận diện sai; nâng ngưỡng gần như không mất phát hiện đúng |
+
+**Lưu ý:**
+- Mô hình chỉ biết 10 lớp (closed-set): biển lạ có hình dạng, màu sắc giống vẫn có thể bị gán vào một lớp đã biết. Nâng ngưỡng để giảm.
+- "Lọc box trùng" (IoU ≥ 0,6, cùng lớp) bật mặc định. Nhánh NMS-free đôi khi cho 2 box trên một vật thể bị cắt ở mép ảnh: 40/1287 ảnh Test ở conf 0,25, 10 ảnh ở 0,45, 1 ảnh ở 0,6.
+- Nếu WebGPU mất thiết bị khi bật camera, trang tự chuyển sang WASM (CPU, chậm hơn). Tải lại trang để quay về WebGPU.
 ---
 
 ## 6. Tái lập kết quả
